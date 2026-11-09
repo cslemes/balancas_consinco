@@ -4,3 +4,4 @@ bin/
 logs/
 .superpowers/
 *.tmp
+ci-cd.md

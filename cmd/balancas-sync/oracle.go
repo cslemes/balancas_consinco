@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -33,103 +35,29 @@ func init() {
 		if err != nil {
 			return err
 		}
-		oracleCfg := cfg.Oracle
-		interval, timeout, checkpoint := interval, timeout, checkpoint
-		if !cmd.Flags().Changed("interval") {
-			interval, err = time.ParseDuration(oracleCfg.Interval)
-			if err != nil {
-				return fmt.Errorf("oracle.interval: %w", err)
+		if cmd.Flags().Changed("interval") {
+			cfg.Oracle.Interval = interval.String()
+		}
+		if cmd.Flags().Changed("oracle-timeout") {
+			cfg.Oracle.Timeout = timeout.String()
+		}
+		if cmd.Flags().Changed("checkpoint") {
+			if strings.TrimSpace(checkpoint) == "" {
+				return errors.New("--checkpoint deve indicar um arquivo")
 			}
-		}
-		if !cmd.Flags().Changed("oracle-timeout") {
-			timeout, err = time.ParseDuration(oracleCfg.Timeout)
+			cfg.Oracle.Checkpoint, err = filepath.Abs(checkpoint)
 			if err != nil {
-				return fmt.Errorf("oracle.timeout: %w", err)
-			}
-		}
-		if !cmd.Flags().Changed("checkpoint") {
-			checkpoint = oracleCfg.Checkpoint
-		}
-		if strings.TrimSpace(checkpoint) == "" {
-			return errors.New("oracle.checkpoint deve indicar um arquivo")
-		}
-
-		if interval <= 0 || timeout <= 0 {
-			return errors.New("intervalo e timeout devem ser positivos")
-		}
-		dsn, err := url.Parse(oracleCfg.DSN)
-		if err != nil || dsn.Scheme != "oracle" || dsn.Hostname() == "" || dsn.Path == "" {
-			return errors.New("configure oracle.dsn no formato oracle://host:1521/servico")
-		}
-		user, password := oracleCfg.User, oracleCfg.Password
-		if user == "" || password == "" {
-			return errors.New("configure oracle.user e oracle.password")
-		}
-		dsn.User = url.UserPassword(user, password)
-		auditUser := oracleCfg.AuditUser
-		if auditUser == "" {
-			auditUser = user
-		}
-
-		if !dryRunFlag {
-			if err := cfg.Validate(); err != nil {
 				return err
 			}
-			if cfg.Sync.DryRun {
-				return errors.New("use --dry-run para simular o fluxo Oracle")
-			}
-			lock := flock.New(checkpoint + ".lock")
-			locked, err := lock.TryLock()
-			if err != nil {
-				return fmt.Errorf("travar checkpoint: %w", err)
-			}
-			if !locked {
-				return errors.New("checkpoint já está em uso por outra execução")
-			}
-			defer lock.Close()
 		}
-
-		db, err := sql.Open("oracle", dsn.String())
+		run, cleanup, err := prepareOracle(cfg, store, dryRunFlag)
 		if err != nil {
-			return errors.New("não foi possível inicializar o driver Oracle")
+			return err
 		}
-		defer db.Close()
-		db.SetMaxOpenConns(1)
-		db.SetMaxIdleConns(1)
-		db.SetConnMaxIdleTime(5 * time.Minute)
-		db.SetConnMaxLifetime(30 * time.Minute)
-
+		defer cleanup()
 		ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		worker := pdvworker.Worker{
-			Oracle: consinco.Oracle{DB: db, User: auditUser},
-			Config: cfg, StatePath: checkpoint, Timeout: timeout,
-		}
-		delay := interval
-		for {
-			err := worker.Cycle(ctx, store, dryRunFlag)
-			if once || dryRunFlag {
-				return err
-			}
-			if ctx.Err() != nil {
-				return nil
-			}
-			if err != nil {
-				slog.Error("ciclo Oracle falhou", "erro", err, "nova_tentativa_em", delay)
-			} else {
-				delay = interval
-			}
-			timer := time.NewTimer(delay)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return nil
-			case <-timer.C:
-			}
-			if err != nil && delay < 10*time.Minute {
-				delay = min(delay*2, 10*time.Minute)
-			}
-		}
+		return run(ctx)
 	}
 
 	oracle := &cobra.Command{
@@ -148,4 +76,115 @@ func init() {
 	run.Flags().IntVar(&store, "loja", 0, "Número da loja")
 	oracle.AddCommand(run)
 	rootCmd.AddCommand(oracle)
+}
+
+// prepareOracle shares the pool, checkpoint lock and loop between CLI and service.
+func prepareOracle(cfg *config.Config, store int, dryRun bool) (func(context.Context) error, func(), error) {
+	oracleCfg := cfg.Oracle
+	interval, err := time.ParseDuration(oracleCfg.Interval)
+	if err != nil || interval <= 0 {
+		return nil, nil, errors.New("oracle.interval deve ser uma duração positiva")
+	}
+	timeout, err := time.ParseDuration(oracleCfg.Timeout)
+	if err != nil || timeout <= 0 {
+		return nil, nil, errors.New("oracle.timeout deve ser uma duração positiva")
+	}
+	checkpoint := oracleCfg.Checkpoint
+	if strings.TrimSpace(checkpoint) == "" {
+		return nil, nil, errors.New("oracle.checkpoint deve indicar um arquivo")
+	}
+	if cfg.SourceFile != "" && !filepath.IsAbs(checkpoint) {
+		checkpoint = filepath.Join(filepath.Dir(cfg.SourceFile), checkpoint)
+	}
+	dsn, err := url.Parse(oracleCfg.DSN)
+	if err != nil || dsn.Scheme != "oracle" || dsn.Hostname() == "" || dsn.Path == "" {
+		return nil, nil, errors.New("configure oracle.dsn no formato oracle://host:1521/servico")
+	}
+	user, password := oracleCfg.User, oracleCfg.Password
+	if user == "" || password == "" {
+		return nil, nil, errors.New("configure oracle.user e oracle.password")
+	}
+	dsn.User = url.UserPassword(user, password)
+	auditUser := oracleCfg.AuditUser
+	if auditUser == "" {
+		auditUser = user
+	}
+
+	db, err := sql.Open("oracle", dsn.String())
+	if err != nil {
+		return nil, nil, errors.New("não foi possível inicializar o driver Oracle")
+	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	db.SetConnMaxIdleTime(5 * time.Minute)
+	db.SetConnMaxLifetime(30 * time.Minute)
+
+	var lock *flock.Flock
+	if !dryRun {
+		if err := cfg.Validate(); err != nil {
+			db.Close()
+			return nil, nil, err
+		}
+		if cfg.Sync.DryRun {
+			db.Close()
+			return nil, nil, errors.New("use --dry-run para simular o fluxo Oracle")
+		}
+		lock = flock.New(checkpoint + ".lock")
+		locked, err := lock.TryLock()
+		if err != nil {
+			lock.Close()
+			db.Close()
+			return nil, nil, fmt.Errorf("travar checkpoint: %w", err)
+		}
+		if !locked {
+			lock.Close()
+			db.Close()
+			return nil, nil, errors.New("checkpoint já está em uso por outra execução")
+		}
+	}
+
+	cleanup := func() {
+		db.Close()
+		if lock != nil {
+			lock.Close()
+		}
+	}
+	return func(ctx context.Context) error {
+		worker := pdvworker.Worker{
+			Oracle: consinco.Oracle{DB: db, User: auditUser},
+			Config: cfg, StatePath: checkpoint, Timeout: timeout,
+		}
+		if store != 0 || dryRun {
+			return worker.Cycle(ctx, store, dryRun)
+		}
+		sftpTimer := time.NewTicker(time.Duration(cfg.Sync.IntervalSeconds) * time.Second)
+		defer sftpTimer.Stop()
+		oracleTimer := time.NewTimer(0)
+		defer oracleTimer.Stop()
+		delay := interval
+		for {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-oracleTimer.C:
+				err := worker.Cycle(ctx, 0, false)
+				if ctx.Err() != nil {
+					return nil
+				}
+				if err != nil {
+					slog.Error("ciclo Oracle falhou", "erro", err, "nova_tentativa_em", delay)
+				} else {
+					delay = interval
+				}
+				oracleTimer.Reset(delay)
+				if err != nil && delay < 10*time.Minute {
+					delay = min(delay*2, 10*time.Minute)
+				}
+			case <-sftpTimer.C:
+				if err := worker.SweepSFTP(ctx); err != nil && ctx.Err() == nil {
+					slog.Error("varredura SFTP falhou", "erro", err)
+				}
+			}
+		}
+	}, cleanup, nil
 }

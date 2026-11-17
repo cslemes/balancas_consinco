@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/cslemes/balancas_consinco/internal/config"
@@ -40,13 +41,8 @@ type Worker struct {
 }
 
 func (w Worker) Cycle(ctx context.Context, store int, dryRun bool) error {
-	var s state
-	data, err := os.ReadFile(w.StatePath)
-	if err == nil {
-		if err := json.Unmarshal(data, &s); err != nil {
-			return fmt.Errorf("ler checkpoint: %w", err)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	s, err := w.readState()
+	if err != nil {
 		return err
 	}
 	save := func() error { return writeState(w.StatePath, s) }
@@ -173,6 +169,47 @@ func (w Worker) process(ctx context.Context, store *storeWork, save func() error
 	}
 	slog.Info("entrega concluída", "loja", store.ID)
 	return nil
+}
+
+func (w Worker) readState() (state, error) {
+	var s state
+	data, err := os.ReadFile(w.StatePath)
+	if errors.Is(err, os.ErrNotExist) {
+		return s, nil
+	}
+	if err != nil {
+		return s, err
+	}
+	if err := json.Unmarshal(data, &s); err != nil {
+		return s, fmt.Errorf("ler checkpoint: %w", err)
+	}
+	return s, nil
+}
+
+// SweepSFTP collects external exports while preserving in-flight Oracle deliveries.
+func (w Worker) SweepSFTP(ctx context.Context) error {
+	s, err := w.readState()
+	if err != nil {
+		return err
+	}
+	pending := make(map[string]bool)
+	for _, store := range s.Stores {
+		if !store.Done {
+			pending[fmt.Sprintf("BAL%02d", store.ID)] = true
+		}
+	}
+	if s.Manual != nil && !s.Manual.Done {
+		pending[fmt.Sprintf("BAL%02d", s.Manual.ID)] = true
+	}
+	ctx, cancel := context.WithTimeout(ctx, w.Timeout)
+	defer cancel()
+	stats, err := service.RunSyncCycleExcept(ctx, w.Config, func(folder string) bool {
+		return pending[strings.ToUpper(folder)]
+	})
+	if err == nil && stats.Errors > 0 {
+		return fmt.Errorf("varredura SFTP com %d erros", stats.Errors)
+	}
+	return err
 }
 
 func writeState(path string, s state) error {

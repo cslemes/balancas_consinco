@@ -17,6 +17,7 @@ type WindowsService struct {
 	cancel   context.CancelFunc
 	interval time.Duration
 	wg       sync.WaitGroup
+	runFn    func(context.Context) error
 	syncFn   func(ctx context.Context, cfg *config.Config) (SyncStats, error)
 }
 
@@ -40,6 +41,11 @@ func NewWindowsService(cfg *config.Config) *WindowsService {
 	}
 }
 
+// SetRunFunc selects a worker that manages its own loop.
+func (s *WindowsService) SetRunFunc(run func(context.Context) error) {
+	s.runFn = run
+}
+
 // SetSyncFunc substitui a função executada a cada ciclo (útil para testes unitários).
 func (s *WindowsService) SetSyncFunc(fn func(ctx context.Context, cfg *config.Config) (SyncStats, error)) {
 	s.syncFn = fn
@@ -53,6 +59,7 @@ func (s *WindowsService) SetInterval(d time.Duration) {
 // Start inicia o worker loop em uma nova goroutine conforme a convenção do serviço Windows.
 func (s *WindowsService) Start(svc service.Service) error {
 	log.Println("Serviço Windows iniciando em background...")
+	s.wg.Add(1)
 	go s.run()
 	return nil
 }
@@ -80,8 +87,13 @@ func (s *WindowsService) Stop(svc service.Service) error {
 
 // run executa o primeiro ciclo imediatamente e em seguida inicia o loop baseado no intervalo configurado.
 func (s *WindowsService) run() {
-	s.wg.Add(1)
 	defer s.wg.Done()
+	if s.runFn != nil {
+		if err := s.runFn(s.ctx); err != nil && s.ctx.Err() == nil {
+			log.Printf("[ERRO] Worker interrompido: %v", err)
+		}
+		return
+	}
 
 	interval := s.interval
 	if interval <= 0 {

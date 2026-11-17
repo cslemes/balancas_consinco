@@ -236,6 +236,9 @@ timeout_seconds = 30
 max_retries = 3
 
 [sync]
+# true: SFTP periódico. false: Oracle dispara a entrega SFTP por loja.
+sftp_independent = true
+
 # Diretório raiz local onde as pastas das balanças residem
 local_base_dir = "C:\\balancas"
 
@@ -411,3 +414,10 @@ go test -v ./...
 ## Exportação automática pelo Oracle
 
 O subcomando `balancas-sync oracle` detecta cargas do PDV, aciona a exportação Toledo no Consinco e entrega os arquivos por SFTP. Consulte a [configuração e os comandos do worker Oracle](docs/oracle-worker.md).
+
+No serviço Windows (e no comando `start`), defina `sftp_independent = false`
+na seção `[sync]` e preencha `[oracle]` para ativar o Oracle. Após o commit
+da exportação, o serviço inicia a entrega SFTP da loja no mesmo ciclo.
+O timer `sync.interval_seconds` continua coletando cargas manuais no SFTP.
+Com `sftp_independent = true` (padrão), o serviço usa o timer
+`sync.interval_seconds`. Reinicie o serviço para aplicar a mudança.

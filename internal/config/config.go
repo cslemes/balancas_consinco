@@ -25,6 +25,7 @@ type SFTPConfig struct {
 }
 
 type SyncConfig struct {
+	SFTPIndependent       bool   `mapstructure:"sftp_independent"`
 	LocalBaseDir          string `mapstructure:"local_base_dir"`
 	RemoteBaseDir         string `mapstructure:"remote_base_dir"`
 	FolderPattern         string `mapstructure:"folder_pattern"`
@@ -51,10 +52,11 @@ type OracleConfig struct {
 }
 
 type Config struct {
-	Oracle  OracleConfig  `mapstructure:"oracle"`
-	SFTP    SFTPConfig    `mapstructure:"sftp"`
-	Sync    SyncConfig    `mapstructure:"sync"`
-	Logging LoggingConfig `mapstructure:"logging"`
+	SourceFile string        `mapstructure:"-"`
+	Oracle     OracleConfig  `mapstructure:"oracle"`
+	SFTP       SFTPConfig    `mapstructure:"sftp"`
+	Sync       SyncConfig    `mapstructure:"sync"`
+	Logging    LoggingConfig `mapstructure:"logging"`
 }
 
 func setDefaults(v *viper.Viper) {
@@ -75,6 +77,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("sftp.timeout_seconds", 30)
 	v.SetDefault("sftp.max_retries", 3)
 
+	v.SetDefault("sync.sftp_independent", true)
 	v.SetDefault("sync.local_base_dir", `C:\balancas`)
 	v.SetDefault("sync.remote_base_dir", ".")
 	v.SetDefault("sync.folder_pattern", `(?i)^bal(\d+)$`)
@@ -119,6 +122,8 @@ func LoadConfig(configPath string) (*Config, error) {
 	if err := v.Unmarshal(&cfg); err != nil {
 		return nil, fmt.Errorf("erro ao decodificar configuração: %w", err)
 	}
+
+	cfg.SourceFile = v.ConfigFileUsed()
 
 	// Parse SFTP URL se fornecida
 	if cfg.SFTP.URL != "" {

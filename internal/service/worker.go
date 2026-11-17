@@ -42,6 +42,11 @@ func (w *Worker) RunSyncCycle(ctx context.Context) (SyncStats, error) {
 
 // RunSyncCycle executa uma varredura completa nas pastas remotas do SFTP e sincroniza os arquivos localmente.
 func RunSyncCycle(ctx context.Context, cfg *config.Config) (SyncStats, error) {
+	return RunSyncCycleExcept(ctx, cfg, nil)
+}
+
+// RunSyncCycleExcept skips remote folders owned by a pending Oracle delivery.
+func RunSyncCycleExcept(ctx context.Context, cfg *config.Config, excluded func(string) bool) (SyncStats, error) {
 	var stats SyncStats
 	if cfg == nil {
 		return stats, fmt.Errorf("configuração não informada")
@@ -93,6 +98,9 @@ func RunSyncCycle(ctx context.Context, cfg *config.Config) (SyncStats, error) {
 			return stats, err
 		}
 
+		if excluded != nil && excluded(rFolder) {
+			continue
+		}
 		localFolder, ok := fMapper.GetLocalFolder(cfg.Sync.LocalBaseDir, rFolder)
 		if !ok {
 			continue

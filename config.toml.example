@@ -22,6 +22,9 @@ timeout_seconds = 30
 max_retries = 3
 
 [sync]
+# true: SFTP periódico. false: Oracle dispara a entrega SFTP por loja.
+sftp_independent = true
+
 # Diretório raiz local onde as pastas das balanças residem
 local_base_dir = "C:\\balancas"
 
@@ -31,7 +34,7 @@ remote_base_dir = "."
 # Expressão regular para identificar diretórios de balança (ex: bal1, bal02, BAL10)
 folder_pattern = "(?i)^bal(\\d+)$"
 
-# Intervalo entre os ciclos de sincronização contínua em segundos (padrão: 300 = 5 min)
+# Intervalo da varredura SFTP, inclusive para cargas manuais no modo Oracle (padrão: 300).
 interval_seconds = 300
 
 # Tolerância em segundos para comparação de mtime entre arquivos local e remoto (padrão: 2)

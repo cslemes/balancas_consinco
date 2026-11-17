@@ -109,3 +109,31 @@ Use o mesmo checkpoint para o daemon e as execuções avulsas. O lock do
 checkpoint impede duas execuções Oracle simultâneas com o mesmo caminho.
 Se uma execução avulsa falhar após iniciar, repita o comando para a mesma
 loja para retomar a operação pendente.
+
+## Serviço Windows
+
+Em `[sync]`, defina `sftp_independent = false` para selecionar o Oracle.
+Mantenha as credenciais SFTP e preencha a seção `[oracle]`. O serviço
+consulta o Oracle no intervalo `oracle.interval` e tenta a entrega
+assim que a exportação da loja for confirmada. Essa entrega não espera pelo timer SFTP. Se falhar, o próximo ciclo
+Oracle retoma a pendência. A cada `sync.interval_seconds`, o mesmo serviço
+varre o SFTP para recolher cargas geradas manualmente. A varredura pula
+as pastas reservadas por entregas Oracle pendentes e não roda em paralelo
+com o ciclo Oracle.
+
+O valor padrão `sftp_independent = true` mantém a sincronização SFTP
+periódica, com intervalo `sync.interval_seconds`. O comando `start`
+também segue essa seleção. O comando `oracle` continua explícito.
+
+Se o serviço já estiver registrado, reinicie-o após trocar o executável
+e editar o TOML. Rode em PowerShell como administrador, usando o mesmo
+arquivo informado no registro do serviço:
+
+```powershell
+.\balancas-sync.exe service restart --config C:\balancas_sync\config.toml
+```
+
+Um checkpoint relativo no TOML é resolvido a partir da pasta do próprio
+`config.toml`, inclusive ao executar pelo serviço. Se você já usava um
+checkpoint em outra pasta, aponte `oracle.checkpoint` para o arquivo
+existente com um caminho absoluto.

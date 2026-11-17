@@ -172,6 +172,25 @@ func loadAndConfigure() (*config.Config, error) {
 	return cfg, nil
 }
 
+func configuredService(cfg *config.Config) (ks.Service, func(), error) {
+	prg := service.NewWindowsService(cfg)
+	cleanup := func() {}
+	if !cfg.Sync.SFTPIndependent {
+		run, release, err := prepareOracle(cfg, 0, cfg.Sync.DryRun)
+		if err != nil {
+			return nil, nil, fmt.Errorf("configurar worker Oracle: %w", err)
+		}
+		cleanup = release
+		prg.SetRunFunc(run)
+	}
+	s, err := newServiceFunc(prg, cfgFile)
+	if err != nil {
+		cleanup()
+		return nil, nil, fmt.Errorf("erro ao inicializar serviço: %w", err)
+	}
+	return s, cleanup, nil
+}
+
 var rootCmd = &cobra.Command{
 	Use:   "balancas-sync",
 	Short: "Sincronizador SFTP de arquivos de balanças MGV",
@@ -183,11 +202,11 @@ var rootCmd = &cobra.Command{
 		}
 		defer closeLogFile()
 
-		prg := service.NewWindowsService(cfg)
-		s, err := newServiceFunc(prg, cfgFile)
+		s, cleanup, err := configuredService(cfg)
 		if err != nil {
-			return fmt.Errorf("erro ao inicializar serviço: %w", err)
+			return err
 		}
+		defer cleanup()
 
 		return s.Run()
 	},
@@ -238,11 +257,11 @@ var startCmd = &cobra.Command{
 		}
 		defer closeLogFile()
 
-		prg := service.NewWindowsService(cfg)
-		s, err := newServiceFunc(prg, cfgFile)
+		s, cleanup, err := configuredService(cfg)
 		if err != nil {
-			return fmt.Errorf("erro ao inicializar serviço: %w", err)
+			return err
 		}
+		defer cleanup()
 
 		log.Println("Iniciando worker em primeiro plano (Ctrl+C para encerrar)...")
 		return s.Run()

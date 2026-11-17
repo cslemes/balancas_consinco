@@ -40,13 +40,32 @@ type LoggingConfig struct {
 	MaxBackups int    `mapstructure:"max_backups"`
 }
 
+type OracleConfig struct {
+	DSN        string `mapstructure:"dsn"`
+	User       string `mapstructure:"user"`
+	Password   string `mapstructure:"password"`
+	AuditUser  string `mapstructure:"audit_user"`
+	Interval   string `mapstructure:"interval"`
+	Timeout    string `mapstructure:"timeout"`
+	Checkpoint string `mapstructure:"checkpoint"`
+}
+
 type Config struct {
+	Oracle  OracleConfig  `mapstructure:"oracle"`
 	SFTP    SFTPConfig    `mapstructure:"sftp"`
 	Sync    SyncConfig    `mapstructure:"sync"`
 	Logging LoggingConfig `mapstructure:"logging"`
 }
 
 func setDefaults(v *viper.Viper) {
+	v.SetDefault("oracle.dsn", "")
+	v.SetDefault("oracle.user", "")
+	v.SetDefault("oracle.password", "")
+	v.SetDefault("oracle.audit_user", "")
+	v.SetDefault("oracle.interval", "2m")
+	v.SetDefault("oracle.timeout", "5m")
+	v.SetDefault("oracle.checkpoint", "oracle-checkpoint.json")
+
 	v.SetDefault("sftp.url", "")
 	v.SetDefault("sftp.host", "")
 	v.SetDefault("sftp.port", 22)

@@ -407,3 +407,7 @@ go test -v ./...
   ```cmd
   balancas-sync.exe service install --config C:\balancas_sync\config.toml
   ```
+
+## Exportação automática pelo Oracle
+
+O subcomando `balancas-sync oracle` detecta cargas do PDV, aciona a exportação Toledo no Consinco e entrega os arquivos por SFTP. Consulte a [configuração e os comandos do worker Oracle](docs/oracle-worker.md).

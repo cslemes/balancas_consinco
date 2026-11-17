@@ -52,3 +52,14 @@ max_size_mb = 10
 
 # Quantidade máxima de backups preservados na rotação
 max_backups = 5
+
+# Necessário somente para o subcomando oracle.
+[oracle]
+dsn = "oracle://servidor:1521/nome_do_servico"
+user = "usuario_oracle"
+password = "senha_oracle"
+# Vazio usa o mesmo usuário da conexão.
+audit_user = ""
+interval = "2m"
+timeout = "5m"
+checkpoint = "oracle-checkpoint.json"

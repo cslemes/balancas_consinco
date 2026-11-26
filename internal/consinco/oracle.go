@@ -53,22 +53,93 @@ func (o Oracle) Export(ctx context.Context, store int) error {
 		return err
 	}
 	defer tx.Rollback()
+
+	// 1. Obter segmento da loja
 	var segment int
 	if err := tx.QueryRowContext(ctx, `SELECT NROSEGMENTOPRINC FROM CONSINCO.MAX_EMPRESA WHERE NROEMPRESA = :emp`, store).Scan(&segment); err != nil {
 		return fmt.Errorf("consultar segmento: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `BEGIN CONSINCO.PKG_MAD_ADMPRECO.SP_GERAPROMOCAO(:segmento, :emp, NULL, :usuario); END;`, segment, store, o.User); err != nil {
-		return fmt.Errorf("gerar promoções: %w", err)
-	}
+
+	// 2. Validar preços e gerar carga no Oracle (reproduz frmCargaSoftIntegracao: SP_VALIDAPRECO)
 	if _, err := tx.ExecContext(ctx, `BEGIN CONSINCO.PKG_MAD_ADMPRECO.SP_VALIDAPRECO(:segmento, :emp, :usuario, 'T', 'N'); END;`, segment, store, o.User); err != nil {
 		return fmt.Errorf("validar preços e exportar: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO CONSINCO.MRL_LOGEXPORTACAO
-		(NROEMPRESA, SOFTPDV, DTAHOREXPORTACAO, USUEXPORTACAO, DTAMOVIMENTO, TIPOLOG, PARAM3, PARAM4)
-		VALUES (:emp, 'TOLEDOPRIX4', SYSDATE, :usuario, TRUNC(SYSDATE), 'T',
-			TO_CHAR(SYSDATE, 'DD-MON-YY'), TO_CHAR(SYSDATE, 'DD-MON-YY'))`, store, o.User); err != nil {
+
+	// 3. Consultar SOFTPDV da empresa (MRL_EMPSOFTPDV)
+	softPDV := "TOLEDOPRIX4"
+	var queriedSoftPDV string
+	err = tx.QueryRowContext(ctx, `SELECT A.SOFTPDV
+		FROM CONSINCO.MRL_EMPSOFTPDV A
+		WHERE A.NROEMPRESA = :emp
+		AND NVL(A.STATUS, 'A') = 'A'
+		AND NVL(A.TIPOSOFT, 'P') IN ('V', 'B', 'A')
+		AND A.SOFTPDV != 'ACRUX-PDV'
+		ORDER BY DECODE(A.TIPOSOFT, 'P', 0, 1)`, store).Scan(&queriedSoftPDV)
+	if err == nil && queriedSoftPDV != "" {
+		softPDV = queriedSoftPDV
+	}
+
+	// 3b. Obter detalhes adicionais do SOFTPDV (diretório de exportação / view)
+	var exportDir, viewName, tipoSoft, tipoExportacao, tipoDadoLinha, indUsuarioFTP sql.NullString
+	_ = tx.QueryRowContext(ctx, `SELECT A.DIRETEXPORTARQUIVO, A.SOFTPDV,
+			A.NOMEVIEW, A.TIPOSOFT, 
+			A.TIPOEXPORTACAO, A.TIPODADOLINHA,
+			A.INDUSUARIOFTPBALANCA
+		FROM CONSINCO.MRL_EMPSOFTPDV A
+		WHERE NVL(A.STATUS, 'A') = 'A'
+		AND A.NROEMPRESA = :emp
+		AND A.SOFTPDV = :softpdv`, store, softPDV).Scan(
+		&exportDir, &queriedSoftPDV, &viewName, &tipoSoft, &tipoExportacao, &tipoDadoLinha, &indUsuarioFTP,
+	)
+
+	// 4. Consultar parâmetros balança da empresa/segmento (MAX_EMPRESASEG)
+	var indPrecoZero, diretExportSeg, tipoExportSeg sql.NullString
+	_ = tx.QueryRowContext(ctx, `SELECT NVL(A.INDPRECOZEROBALANCA, 'N'),
+			A.DIRETEXPORTARQUIVO,
+			NVL(A.TIPOEXPORTACAO, 'C')
+		FROM CONSINCO.MAX_EMPRESASEG A
+		WHERE A.NROEMPRESA = :emp 
+		AND A.NROSEGMENTO = :segmento`, store, segment).Scan(
+		&indPrecoZero, &diretExportSeg, &tipoExportSeg,
+	)
+
+	// 5. Consultar última exportação registrada (PARAM4)
+	var lastExp string
+	err = tx.QueryRowContext(ctx, `SELECT NVL(TO_CHAR(MAX(A.DTAHOREXPORTACAO), 'DD-MON-YY'), TO_CHAR(TRUNC(SYSDATE), 'DD-MON-YY'))
+		FROM CONSINCO.MRL_LOGEXPORTACAO A 
+		WHERE A.NROEMPRESA = :emp
+		AND A.SOFTPDV = :softpdv
+		AND A.TIPOLOG IN ('P', 'T')`, store, softPDV).Scan(&lastExp)
+	if err != nil || lastExp == "" {
+		_ = tx.QueryRowContext(ctx, `SELECT TO_CHAR(TRUNC(SYSDATE), 'DD-MON-YY') FROM DUAL`).Scan(&lastExp)
+	}
+
+	// 6. Registrar histórico oficial de exportação (MRL_LOGEXPORTACAO)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO CONSINCO.MRL_LOGEXPORTACAO (
+			NROEMPRESA, SOFTPDV,
+			DTAHOREXPORTACAO, USUEXPORTACAO,
+			TIPOLOG, PARAM1,
+			PARAM2, PARAM3, PARAM4,
+			PARAM5,
+			DTAMOVIMENTO
+		) VALUES (
+			:emp, :softpdv,
+			SYSDATE, :usuario,
+			'T', NULL,
+			NULL,
+			TO_CHAR(TRUNC(SYSDATE), 'DD-MON-YY'),
+			:lastExp,
+			DECODE(:softpdv, 'EMPORIUM', 'E', NULL),
+			DECODE(:softpdv || 'Total', 'EMPORIUMTotal', TO_DATE('01-jan-1990', 'DD-mon-YYYY'), NULL)
+		)`, store, softPDV, o.User, lastExp); err != nil {
 		return fmt.Errorf("registrar exportação: %w", err)
 	}
+
+	// 7. Limpeza de seleções temporárias (MAXX_SELECROWID)
+	_, _ = tx.ExecContext(ctx, `DELETE FROM CONSINCO.MAXX_SELECROWID A WHERE A.STRING1 = 'S'`)
+	_, _ = tx.ExecContext(ctx, `DELETE FROM CONSINCO.MAXX_SELECROWID A WHERE A.STRING1 = 'P'`)
+
+	// 8. Commit
 	return tx.Commit()
 }
 

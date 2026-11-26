@@ -31,36 +31,28 @@ A execução avulsa não altera o checkpoint.
 ## Oracle e arquivos
 
 As views oficiais Toledo leem os preços vigentes de `CONSINCO.MRL_PRODEMPSEG`.
-A chamada a `SP_GERAPROMOCAO` calcula as ofertas ativas para a loja e o segmento.
-Em seguida, `SP_VALIDAPRECO` aplica as alterações pendentes e consolida os preços
-que serão lidos pelas views. Essa ordem reproduz o fluxo observado no trace
-da tela `frmCargaSoftIntegracao` do Consinco C5.
+A chamada a `SP_VALIDAPRECO` valida as alterações pendentes e consolida os preços
+gerando a exportação das cargas. Essa rotina e os passos de auditoria reproduzem
+fielmente o fluxo executado pela tela `frmCargaSoftIntegracao` do Consinco C5.
 
 ## Exportação e entrega
 
-1. Consultar o segmento principal da loja. Na mesma transação, chamar
-   `SP_GERAPROMOCAO(:segmento, :emp, NULL, :usuario)` e depois
-   `SP_VALIDAPRECO(:segmento, :emp, :usuario, 'T', 'N')`. O parâmetro
-   `'T'` aciona `fExp_BalToledoPrix4`, que grava os arquivos oficiais
-   em `/remote/BALxx` via `UTL_FILE`. O Consinco controla o layout e a geração.
-2. Após o sucesso das chamadas e do commit, registrar a exportação como
-   pronta para entrega. As gravações via `UTL_FILE` não são revertidas pelo
-   rollback Oracle. Uma falha nessa fase deixa a loja pendente. Uma queda entre o commit e
-   a gravação do estado pode repetir a exportação e a auditoria.
-3. Reaproveitar `internal/service` para entregar somente a pasta da loja
-   selecionada. O sincronizador atual percorre todas as pastas compatíveis
-   e precisa de um ponto de entrada por loja. Publicar os auxiliares antes
-   de `TXITENS.TXT` na pasta final e remover os arquivos SFTP após a entrega.
-   O modo Oracle deve ser o único consumidor dessas pastas enquanto o lote
-   estiver em processamento.
-4. Confirmar a conclusão da entrega e da limpeza remota antes de marcar a
-   loja como concluída. Se o SFTP falhar, retomar a entrega pendente sem
-   repetir as procedures quando a fase de exportação já estiver registrada.
-   Uma pasta vazia por si só não comprova entrega. Persistir o manifesto
-   do lote e o progresso necessário para retomar uma entrega parcial.
-
-O worker insere a auditoria em `MRL_LOGEXPORTACAO` após as procedures e
-antes do commit, seguindo o script manual `processar_carga_balanca_banco.py`.
+1. Consultar o segmento principal da loja em `MAX_EMPRESA`. Na mesma transação, chamar
+   `SP_VALIDAPRECO(:segmento, :emp, :usuario, 'T', 'N')`. O parâmetro `'T'` aciona
+   `fExp_BalToledoPrix4`, que grava os arquivos oficiais em `/remote/BALxx` via `UTL_FILE`.
+   O Consinco controla o layout e a geração.
+2. Consultar `MRL_EMPSOFTPDV` e `MAX_EMPRESASEG` para obter os parâmetros da empresa/segmento,
+   e consultar a última exportação em `MRL_LOGEXPORTACAO` para compor `PARAM4`.
+3. Inserir a auditoria oficial em `MRL_LOGEXPORTACAO` com os parâmetros alinhados à tela
+   (`PARAM3 = TO_CHAR(TRUNC(SYSDATE), 'DD-MON-YY')`, `PARAM4 = :vdDtaUltExp`, `DTAMOVIMENTO = NULL`).
+4. Executar a limpeza de seleções temporárias em `MAXX_SELECROWID` (`STRING1 IN ('S', 'P')`)
+   e realizar o `COMMIT` da transação.
+5. Após o commit, registrar a exportação como pronta para entrega. As gravações via
+   `UTL_FILE` não são revertidas pelo rollback Oracle.
+6. Reaproveitar `internal/service` para entregar somente a pasta da loja selecionada.
+   Publicar os auxiliares antes de `TXITENS.TXT` na pasta final e remover os arquivos SFTP
+   após a entrega.
+7. Confirmar a conclusão da entrega e da limpeza remota antes de marcar a loja como concluída.
 
 ## Configuração e comandos
 

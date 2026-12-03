@@ -80,6 +80,16 @@ func (w Worker) Cycle(ctx context.Context, store int, dryRun bool) error {
 		if err != nil || limit <= s.Checkpoint {
 			return err
 		}
+		if s.Checkpoint == 0 {
+			s.Checkpoint = limit
+			if !dryRun {
+				if err := save(); err != nil {
+					return err
+				}
+			}
+			slog.Info("checkpoint inicializado na carga atual", "carga", s.Checkpoint)
+			return nil
+		}
 		changes, err := w.Oracle.Changes(queryCtx, s.Checkpoint, limit)
 		if err != nil {
 			return err

@@ -7,6 +7,8 @@ import (
 	"log"
 	"path"
 	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/cslemes/balancas_consinco/internal/config"
@@ -119,6 +121,16 @@ func RunSyncCycleExcept(ctx context.Context, cfg *config.Config, excluded func(s
 			continue
 		}
 
+		// Garante que arquivos auxiliares (INFNUTRI, TXINFO, etc.) sejam entregues
+		// antes dos gatilhos do MGV (ITENSMGV.TXT / TXITENS.TXT).
+		sort.Slice(files, func(i, j int) bool {
+			a, b := files[i].Name, files[j].Name
+			if deliveryOrder(a) != deliveryOrder(b) {
+				return deliveryOrder(a) < deliveryOrder(b)
+			}
+			return a < b
+		})
+
 		for _, file := range files {
 			if err := ctx.Err(); err != nil {
 				log.Println("Ciclo de sincronização cancelado")
@@ -126,6 +138,9 @@ func RunSyncCycleExcept(ctx context.Context, cfg *config.Config, excluded func(s
 			}
 			if !pathguard.IsSafeComponent(file.Name) {
 				log.Printf("[AVISO] Nome remoto inválido ignorado em %s: %q", rFolderPath, file.Name)
+				continue
+			}
+			if strings.EqualFold(file.Name, "TXFORN.TXT") {
 				continue
 			}
 

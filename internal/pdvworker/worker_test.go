@@ -2,12 +2,20 @@ package pdvworker
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/cslemes/balancas_consinco/internal/consinco"
 )
 
 func TestCycleContinuesAfterStoreFailure(t *testing.T) {
@@ -64,4 +72,72 @@ func readTestState(t *testing.T, path string) state {
 		t.Fatal(err)
 	}
 	return got
+}
+
+var bootstrapDriverOnce sync.Once
+
+type bootstrapDriver struct{}
+
+func (bootstrapDriver) Open(string) (driver.Conn, error) { return bootstrapConn{}, nil }
+
+type bootstrapConn struct{}
+
+func (bootstrapConn) Prepare(q string) (driver.Stmt, error) { return bootstrapStmt{q: q}, nil }
+func (bootstrapConn) Close() error                          { return nil }
+func (bootstrapConn) Begin() (driver.Tx, error)             { return nil, errors.New("não deveria iniciar transação no bootstrap") }
+
+type bootstrapStmt struct{ q string }
+
+func (bootstrapStmt) Close() error  { return nil }
+func (bootstrapStmt) NumInput() int { return -1 }
+func (bootstrapStmt) Exec([]driver.Value) (driver.Result, error) {
+	return nil, errors.New("não deveria executar escrita no bootstrap")
+}
+func (s bootstrapStmt) Query([]driver.Value) (driver.Rows, error) {
+	if strings.Contains(strings.ToUpper(s.q), "TB_ULTCARGAPDV") {
+		return &singleIntRow{val: 1466168}, nil
+	}
+	return nil, errors.New("não deveria consultar Changes() quando checkpoint == 0")
+}
+
+type singleIntRow struct {
+	val  int64
+	done bool
+}
+
+func (r *singleIntRow) Columns() []string { return []string{"NROCARGA"} }
+func (r *singleIntRow) Close() error      { return nil }
+func (r *singleIntRow) Next(dest []driver.Value) error {
+	if r.done {
+		return io.EOF
+	}
+	r.done = true
+	dest[0] = r.val
+	return nil
+}
+
+func TestCycleInitializesZeroCheckpointWithoutExport(t *testing.T) {
+	bootstrapDriverOnce.Do(func() {
+		sql.Register("pdvworker_bootstrap_mock", bootstrapDriver{})
+	})
+	db, err := sql.Open("pdvworker_bootstrap_mock", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	statePath := filepath.Join(t.TempDir(), "oracle-checkpoint.json")
+	w := Worker{
+		Oracle:    consinco.Oracle{DB: db, User: "TESTE"},
+		StatePath: statePath,
+		Timeout:   5 * time.Second,
+	}
+
+	if err := w.Cycle(context.Background(), 0, false); err != nil {
+		t.Fatalf("Cycle retornou erro inesperado no bootstrap: %v", err)
+	}
+	got := readTestState(t, statePath)
+	if got.Checkpoint != 1466168 || got.Limit != 0 || len(got.Stores) != 0 {
+		t.Fatalf("estado após bootstrap = %+v, esperado Checkpoint=1466168 sem lojas pendentes", got)
+	}
 }

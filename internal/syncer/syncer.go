@@ -99,11 +99,9 @@ func writeAtomic(localPath string, remoteMtime time.Time, write func(io.Writer) 
 		return fmt.Errorf("falha ao criar arquivo temporário %s: %w", tmpPath, err)
 	}
 	writeErr := write(tmpFile)
-	if durable && writeErr == nil {
-		if err := os.Chtimes(tmpPath, remoteMtime, remoteMtime); err != nil {
+	if writeErr == nil {
+		if err := tmpFile.Sync(); err != nil && durable {
 			writeErr = err
-		} else {
-			writeErr = tmpFile.Sync()
 		}
 	}
 	closeErr := tmpFile.Close()
@@ -115,16 +113,16 @@ func writeAtomic(localPath string, remoteMtime time.Time, write func(io.Writer) 
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("falha ao fechar arquivo temporário: %w", closeErr)
 	}
-	if durable {
-		defer os.Remove(tmpPath)
-		return durablefile.Rename(tmpPath, localPath)
+	if err := os.Chtimes(tmpPath, remoteMtime, remoteMtime); err != nil {
+		if durable {
+			_ = os.Remove(tmpPath)
+			return fmt.Errorf("falha ao ajustar mtime do arquivo temporário: %w", err)
+		}
+		log.Printf("[AVISO] Falha ao atualizar data de modificação de %s: %v", tmpPath, err)
 	}
-	if err := os.Rename(tmpPath, localPath); err != nil {
+	if err := durablefile.Rename(tmpPath, localPath); err != nil {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("falha ao renomear arquivo temporário para %s: %w", localPath, err)
-	}
-	if err := os.Chtimes(localPath, remoteMtime, remoteMtime); err != nil {
-		log.Printf("[AVISO] Falha ao atualizar data de modificação de %s: %v", localPath, err)
 	}
 	return nil
 }

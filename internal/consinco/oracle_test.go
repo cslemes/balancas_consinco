@@ -178,21 +178,23 @@ func TestOracleExportFlow(t *testing.T) {
 
 	queries := getRecordedQueries()
 
-	// 1. Validar que SP_GERAPROMOCAO não foi executada
+	// 1. Validar que SP_GERAPROMOCAO e SP_VALIDAPRECO não são chamadas (fluxo idêntico ao cargabalanca)
 	for _, q := range queries {
-		if strings.Contains(q, "SP_GERAPROMOCAO") {
+		upper := strings.ToUpper(q)
+		if strings.Contains(upper, "SP_GERAPROMOCAO") {
 			t.Errorf("SP_GERAPROMOCAO não deveria ser chamada: %s", q)
+		}
+		if strings.Contains(upper, "SP_VALIDAPRECO") {
+			t.Errorf("SP_VALIDAPRECO não deveria ser chamada: %s", q)
+		}
+		if strings.Contains(upper, "MAXX_SELECROWID") {
+			t.Errorf("MAXX_SELECROWID não deveria ser chamada: %s", q)
 		}
 	}
 
-	// 2. Validar que SP_VALIDAPRECO foi executada
-	hasValidaPreco := false
+	// 2. Validar que consultou MAX_EMPRESA, inseriu em MRL_LOGEXPORTACAO e deu COMMIT
 	hasMaxEmpresa := false
-	hasMrlEmpSoftPDV := false
-	hasMaxEmpresaSeg := false
 	hasLogInsert := false
-	hasDeleteS := false
-	hasDeleteP := false
 	hasCommit := false
 
 	for _, q := range queries {
@@ -200,23 +202,8 @@ func TestOracleExportFlow(t *testing.T) {
 		if strings.Contains(upper, "MAX_EMPRESA") && strings.Contains(upper, "NROSEGMENTOPRINC") {
 			hasMaxEmpresa = true
 		}
-		if strings.Contains(upper, "PKG_MAD_ADMPRECO.SP_VALIDAPRECO") {
-			hasValidaPreco = true
-		}
-		if strings.Contains(upper, "MRL_EMPSOFTPDV") {
-			hasMrlEmpSoftPDV = true
-		}
-		if strings.Contains(upper, "MAX_EMPRESASEG") {
-			hasMaxEmpresaSeg = true
-		}
 		if strings.Contains(upper, "INSERT INTO CONSINCO.MRL_LOGEXPORTACAO") {
 			hasLogInsert = true
-		}
-		if strings.Contains(upper, "MAXX_SELECROWID") && strings.Contains(upper, "'S'") {
-			hasDeleteS = true
-		}
-		if strings.Contains(upper, "MAXX_SELECROWID") && strings.Contains(upper, "'P'") {
-			hasDeleteP = true
 		}
 		if upper == "COMMIT" {
 			hasCommit = true
@@ -226,23 +213,8 @@ func TestOracleExportFlow(t *testing.T) {
 	if !hasMaxEmpresa {
 		t.Error("esperado consulta a MAX_EMPRESA para NROSEGMENTOPRINC")
 	}
-	if !hasValidaPreco {
-		t.Error("esperado chamada a PKG_MAD_ADMPRECO.SP_VALIDAPRECO")
-	}
-	if !hasMrlEmpSoftPDV {
-		t.Error("esperado consulta a MRL_EMPSOFTPDV")
-	}
-	if !hasMaxEmpresaSeg {
-		t.Error("esperado consulta a MAX_EMPRESASEG")
-	}
 	if !hasLogInsert {
 		t.Error("esperado INSERT INTO CONSINCO.MRL_LOGEXPORTACAO")
-	}
-	if !hasDeleteS {
-		t.Error("esperado DELETE em MAXX_SELECROWID para STRING1 = 'S'")
-	}
-	if !hasDeleteP {
-		t.Error("esperado DELETE em MAXX_SELECROWID para STRING1 = 'P'")
 	}
 	if !hasCommit {
 		t.Error("esperado COMMIT da transação")
@@ -260,5 +232,35 @@ func TestOracleSegment(t *testing.T) {
 	}
 	if seg != 1 {
 		t.Errorf("Segment = %d, esperado 1", seg)
+	}
+}
+
+func TestOracleChangesCoversCatalogAndPricing(t *testing.T) {
+	db := initMockDB(t)
+	defer db.Close()
+
+	resetRecordedQueries()
+
+	oracle := Oracle{DB: db, User: "TESTE"}
+	if _, err := oracle.Changes(context.Background(), 100, 200); err != nil {
+		t.Fatalf("Changes retornou erro inesperado: %v", err)
+	}
+
+	queries := getRecordedQueries()
+	if len(queries) == 0 {
+		t.Fatal("esperado ao menos uma query registrada")
+	}
+	upper := strings.ToUpper(queries[0])
+	for _, tbl := range []string{
+		"TB_PRODPRECO",
+		"TB_PRODEMPRESA",
+		"TB_PRODCODIGO",
+		"TB_PRODUTO",
+		"TB_PRODNUTRICIONAL",
+		"MAP_PRODCODIGO",
+	} {
+		if !strings.Contains(upper, tbl) {
+			t.Errorf("query Changes() deveria consultar %s", tbl)
+		}
 	}
 }
